@@ -29,10 +29,6 @@ jobs:
             # show failing command on errors
             trap 'echo "❌ FAIL at line $LINENO: $BASH_COMMAND (exit=$?)"' ERR
 
-            echo "SHELL=$SHELL"
-            echo "BASH_VERSION=${BASH_VERSION:-none}"
-            echo "0=$0"
-
             PR_NUMBER="${{ github.event.pull_request.number }}"
             PR_SHA="${{ github.event.pull_request.head.sha }}"
 
@@ -89,7 +85,7 @@ jobs:
             echo "STEP: prepare dump dir: $DUMP_DIR"
             mkdir -p "$DUMP_DIR"
 
-            # lock using flock (safe with set -e)
+            # lock using flock
             LOCK_FILE="/tmp/yardena_dump.lock"
             echo "STEP: acquire lock (flock, 120s): $LOCK_FILE"
 
@@ -110,7 +106,7 @@ jobs:
             run pwd || true
 
             echo "---- Docker overview (top containers) ----"
-            run docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' | sed -n '1,40p' || true
+            run sh -lc "docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' | sed -n '1,40p'" || true
 
             echo "---- MAIN DB container check ----"
             echo "MAIN_DB_CONTAINER=$MAIN_DB_CONTAINER"
@@ -125,20 +121,20 @@ jobs:
             run docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -c "select now() as now, current_database() as db, current_user as usr;" || true
 
             echo "Main DB tables count (sanity):"
-            run docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc \
-              "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
+            run docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
 
-            NEED_DUMP=true
+            echo "STEP: decide whether to reuse cached dump"
+            NEED_DUMP="true"
             if [ -f "$DUMP" ]; then
               TS="$(stat -c %Y "$DUMP" 2>/dev/null || echo 0)"
               NOW="$(date +%s)"
               AGE_MIN=$(( (NOW - TS) / 60 ))
               if [ "$AGE_MIN" -lt "$MAX_AGE_MIN" ]; then
-                NEED_DUMP=false
+                NEED_DUMP="false"
               fi
             fi
 
-            if $NEED_DUMP; then
+            if [ "$NEED_DUMP" = "true" ]; then
               echo "STEP: creating fresh dump (missing/older than ${MAX_AGE_MIN}m)"
               docker exec "$MAIN_DB_CONTAINER" pg_dump -U "$PGUSER" -d "$PGDATABASE" -Fc > "$DUMP"
               echo "Dump created: $(stat -c %s "$DUMP") bytes"
@@ -167,10 +163,10 @@ jobs:
             [ -n "${DB_CID:-}" ] || die "Could not resolve DB container id (service=db)."
 
             echo "STEP: wait for postgres"
-            READY=false
+            READY="false"
             for i in {1..90}; do
               if docker exec "$DB_CID" pg_isready -U "$PGUSER" -d "$PGDATABASE" >/dev/null 2>&1; then
-                READY=true
+                READY="true"
                 break
               fi
               sleep 2
@@ -184,8 +180,7 @@ jobs:
             echo "Postgres ready"
 
             echo "PR DB tables BEFORE restore:"
-            run docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc \
-              "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
+            run docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
 
             echo "STEP: restore dump into fresh PR DB"
             set +e
@@ -204,8 +199,7 @@ jobs:
             fi
 
             echo "PR DB tables AFTER restore:"
-            run docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc \
-              "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
+            run docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
 
             echo "✅ Restore done"
             echo "✅ Preview URL: https://${PREVIEW_BASE_HOST}${PR_PATH}/"
