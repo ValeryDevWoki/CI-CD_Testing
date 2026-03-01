@@ -6,6 +6,13 @@ function getPreviewPrefix() {
   return m ? m[0] : '';
 }
 
+<<<<<<< HEAD
+=======
+// ✅ API base:
+// - In preview: "/pr/<n>"
+// - In prod main site: "" (so requests go to "/api/...").
+// - In dev: "http://localhost:3001"
+>>>>>>> baa1606564b44e85b9355f8e40cd14dbbaa0034f
 const API_BASE =
   process.env.REACT_APP_API_BASE ||
   (process.env.NODE_ENV === 'production' ? getPreviewPrefix() : 'http://localhost:3001');
