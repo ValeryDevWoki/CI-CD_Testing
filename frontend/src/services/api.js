@@ -8,9 +8,9 @@ function getPreviewPrefix() {
 }
 
 // ✅ API base:
-// - In preview: "/pr/19"
-// - In prod: "" (so requests go to "/api/...").
-// - In dev: "http://localhost:3001" (unchanged)
+// - In preview: "/pr/<n>"
+// - In prod main site: "" (so requests go to "/api/...").
+// - In dev: "http://localhost:3001"
 const API_BASE =
   process.env.REACT_APP_API_BASE ||
   (process.env.NODE_ENV === 'production' ? getPreviewPrefix() : 'http://localhost:3001');
@@ -281,7 +281,9 @@ export async function manualSendReminder(data) {
 // DAILY ARRIVAL
 
 export async function fetchDailyArrival(start, end) {
-  return apiGet(`/api/daily-arrival?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
+  return apiGet(
+    `/api/daily-arrival?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`
+  );
 }
 
 export async function createDailyArrival({ employee_id, date, status }) {
