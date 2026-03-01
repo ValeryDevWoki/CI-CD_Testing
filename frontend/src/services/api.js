@@ -14,52 +14,84 @@ const API_BASE =
 
 
 /**
- * @param {Response} res
- * @returns {Promise<any>}
- * @throws {Error} with either the `error` field from JSON, or raw text
+ * Helper to parse response and throw meaningful error.
  */
 async function handleResponse(res) {
-    // IMPORTANT: a Response body stream can be read only once.
-    // Read as text once, then try to parse JSON from it.
-    const raw = await res.text();
+    const contentType = res.headers.get('content-type') || '';
+    const isJson = contentType.includes('application/json');
 
-    // If success, return parsed JSON (or raw text if empty/non-json).
     if (res.ok) {
-        if (!raw) return null;
-        try {
-            return JSON.parse(raw);
-        } catch (_e) {
-            return raw;
-        }
+        if (isJson) return res.json();
+        const text = await res.text();
+        return text ? text : null;
     }
 
-    // Not ok -> try parse error json
-    let errMsg = raw;
-    try {
-        const j = raw ? JSON.parse(raw) : null;
-        if (j && typeof j === 'object' && j.error) errMsg = j.error;
-    } catch (_e) { /* ignore */ }
-
-    throw new Error(errMsg || `HTTP ${res.status}`);
+    // Not OK:
+    if (isJson) {
+        const data = await res.json().catch(() => null);
+        const msg = data?.error || data?.message || `HTTP ${res.status}`;
+        throw new Error(msg);
+    } else {
+        const text = await res.text().catch(() => '');
+        throw new Error(text || `HTTP ${res.status}`);
+    }
 }
 
-// ──────────────────────────────────────────────────────────────
-// AUTH
-export async function checkAuth() {
-    const res = await fetch(`${API_BASE}/api/check-auth`, { credentials: 'include' });
+/**
+ * Generic GET helper
+ */
+async function apiGet(path) {
+    const res = await fetch(`${API_BASE}${path}`, { credentials: 'include' });
     return handleResponse(res);
 }
 
-export async function loginWithGoogleToken(token) {
-    const res = await fetch(`${API_BASE}/api/login/google`, {
+/**
+ * Generic POST helper (JSON)
+ */
+async function apiPost(path, body) {
+    const res = await fetch(`${API_BASE}${path}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ token })
+        body: body !== undefined ? JSON.stringify(body) : undefined
     });
     return handleResponse(res);
 }
 
+/**
+ * Generic PUT helper (JSON)
+ */
+async function apiPut(path, body) {
+    const res = await fetch(`${API_BASE}${path}`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        body: body !== undefined ? JSON.stringify(body) : undefined
+    });
+    return handleResponse(res);
+}
+
+/**
+ * Generic DELETE helper
+ */
+async function apiDelete(path) {
+    const res = await fetch(`${API_BASE}${path}`, {
+        method: 'DELETE',
+        credentials: 'include'
+    });
+    return handleResponse(res);
+}
+
+/* =================
+   AUTH
+================= */
+
+// POST /api/login/google  { token }
+export async function loginWithGoogleToken(token) {
+    return apiPost('/api/login/google', { token });
+}
+
+// POST /api/logout
 export async function logout() {
     const res = await fetch(`${API_BASE}/api/logout`, {
         method: 'POST',
@@ -68,58 +100,92 @@ export async function logout() {
     return handleResponse(res);
 }
 
-// ──────────────────────────────────────────────────────────────
-// USERS
+// GET /api/check-auth
+export async function checkAuth() {
+    return apiGet('/api/check-auth');
+}
+
+
+/* =================
+   USERS
+================= */
+
+// GET /api/users
 export async function fetchUsers() {
-    const res = await fetch(`${API_BASE}/api/users`, { credentials: 'include' });
-    return handleResponse(res);
+    return apiGet('/api/users');
 }
 
+// POST /api/users
 export async function createUser(user) {
-    const res = await fetch(`${API_BASE}/api/users`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(user)
-    });
-    return handleResponse(res);
+    return apiPost('/api/users', user);
 }
 
+// PUT /api/users/:id
 export async function updateUser(id, user) {
-    const res = await fetch(`${API_BASE}/api/users/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(user)
-    });
-    return handleResponse(res);
+    return apiPut(`/api/users/${id}`, user);
 }
 
+// DELETE /api/users/:id
 export async function deleteUser(id) {
-    const res = await fetch(`${API_BASE}/api/users/${id}`, {
-        method: 'DELETE',
-        credentials: 'include'
-    });
-    return handleResponse(res);
+    return apiDelete(`/api/users/${id}`);
 }
 
-// ──────────────────────────────────────────────────────────────
-// SHIFTS
+
+/* =================
+   MANAGERS
+================= */
+
+// GET /api/managers
+export async function fetchManagers() {
+    return apiGet('/api/managers');
+}
+
+// POST /api/managers
+export async function createManager(payload) {
+    return apiPost('/api/managers', payload);
+}
+
+// PUT /api/managers/:id
+export async function updateManager(id, payload) {
+    return apiPut(`/api/managers/${id}`, payload);
+}
+
+// DELETE /api/managers/:id
+export async function deleteManager(id) {
+    return apiDelete(`/api/managers/${id}`);
+}
+
+
+/* =================
+   SETTINGS
+================= */
+
+// GET /api/settings
+export async function fetchSettings() {
+    return apiGet('/api/settings');
+}
+
+// PUT /api/settings
+export async function updateSettings(settings) {
+    return apiPut('/api/settings', settings);
+}
+
+
+/* =================
+   SHIFTS
+================= */
+
+// GET /api/shifts/:weekCode
 export async function fetchShifts(weekCode) {
-    const res = await fetch(`${API_BASE}/api/shifts/${weekCode}`, { credentials: 'include' });
-    return handleResponse(res);
+    return apiGet(`/api/shifts/${weekCode}`);
 }
 
-export async function updateShift(weekCode, shift) {
-    const res = await fetch(`${API_BASE}/api/shifts/${weekCode}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(shift)
-    });
-    return handleResponse(res);
+// PUT /api/shifts/:weekCode
+export async function updateShift(weekCode, shiftPayload) {
+    return apiPut(`/api/shifts/${weekCode}`, shiftPayload);
 }
 
+// POST /api/shifts/:weekCode/publish
 export async function publishShifts(weekCode) {
     const res = await fetch(`${API_BASE}/api/shifts/${weekCode}/publish`, {
         method: 'POST',
@@ -128,6 +194,7 @@ export async function publishShifts(weekCode) {
     return handleResponse(res);
 }
 
+// POST /api/shifts/:weekCode/unpublish
 export async function unpublishShifts(weekCode) {
     const res = await fetch(`${API_BASE}/api/shifts/${weekCode}/unpublish`, {
         method: 'POST',
@@ -136,6 +203,12 @@ export async function unpublishShifts(weekCode) {
     return handleResponse(res);
 }
 
+
+/* =================
+   WEEK LOCK
+================= */
+
+// POST /api/week-lock/:weekCode
 export async function lockWeek(weekCode) {
     const res = await fetch(`${API_BASE}/api/week-lock/${weekCode}`, {
         method: 'POST',
@@ -144,65 +217,43 @@ export async function lockWeek(weekCode) {
     return handleResponse(res);
 }
 
+// DELETE /api/week-lock/:weekCode
 export async function unlockWeek(weekCode) {
-    const res = await fetch(`${API_BASE}/api/week-lock/${weekCode}`, {
-        method: 'DELETE',
-        credentials: 'include'
-    });
-    return handleResponse(res);
+    return apiDelete(`/api/week-lock/${weekCode}`);
 }
 
-export async function fetchWeekLock(weekCode) {
+// GET /api/week-lock/:weekCode => { locked: boolean, lock_date?: string }
+export async function fetchWeekLockStatus(weekCode) {
     const res = await fetch(`${API_BASE}/api/week-lock/${weekCode}`, { credentials: 'include' });
     return handleResponse(res);
 }
 
-// ──────────────────────────────────────────────────────────────
-// SETTINGS
-export async function fetchSettings() {
-    const res = await fetch(`${API_BASE}/api/settings`, { credentials: 'include' });
-    return handleResponse(res);
-}
 
-export async function updateSettings(settings) {
-    const res = await fetch(`${API_BASE}/api/settings`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(settings)
-    });
-    return handleResponse(res);
-}
+/* =================
+   REQUESTS / NOTES
+================= */
 
-// ──────────────────────────────────────────────────────────────
-// CUSTOM REQUESTS / NOTES / EXPLANATIONS
+// GET /api/requests/:weekCode
 export async function fetchRequests(weekCode) {
-    const res = await fetch(`${API_BASE}/api/requests/${weekCode}`, { credentials: 'include' });
-    return handleResponse(res);
+    return apiGet(`/api/requests/${weekCode}`);
 }
 
-export async function updateRequest(weekCode, request) {
-    const res = await fetch(`${API_BASE}/api/requests/${weekCode}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(request)
-    });
-    return handleResponse(res);
+// PUT /api/requests/:weekCode
+export async function updateRequest(weekCode, requestPayload) {
+    return apiPut(`/api/requests/${weekCode}`, requestPayload);
 }
 
+// POST /api/notes/:weekCode
 export async function submitUserNote(weekCode, payload) {
-    const res = await fetch(`${API_BASE}/api/notes/${weekCode}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload)
-    });
-    return handleResponse(res);
+    return apiPost(`/api/notes/${weekCode}`, payload);
 }
 
-// ──────────────────────────────────────────────────────────────
-// FILE UPLOADS
+
+/* =================
+   UPLOADS
+================= */
+
+// POST /api/upload  (multipart/form-data)
 export async function uploadFile(formData) {
     const res = await fetch(`${API_BASE}/api/upload`, {
         method: 'POST',
@@ -212,87 +263,19 @@ export async function uploadFile(formData) {
     return handleResponse(res);
 }
 
-// ──────────────────────────────────────────────────────────────
-// REPORTS / KPIs (if exists)
+
+/* =================
+   KPIs (optional)
+================= */
+
 export async function fetchKpis(params = {}) {
     const qs = new URLSearchParams(params).toString();
-    const url = qs ? `${API_BASE}/api/kpis?${qs}` : `${API_BASE}/api/kpis`;
-    const res = await fetch(url, { credentials: 'include' });
-    return handleResponse(res);
+    const url = qs ? `/api/kpis?${qs}` : '/api/kpis';
+    return apiGet(url);
 }
 
-// ──────────────────────────────────────────────────────────────
-// GENERIC HELPERS
-export async function apiGet(path) {
-    const res = await fetch(`${API_BASE}${path}`, { credentials: 'include' });
-    return handleResponse(res);
-}
 
-export async function apiPost(path, body) {
-    const res = await fetch(`${API_BASE}${path}`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: body !== undefined ? JSON.stringify(body) : undefined
-    });
-    return handleResponse(res);
-}
-
-export async function apiPut(path, body) {
-    const res = await fetch(`${API_BASE}${path}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: body !== undefined ? JSON.stringify(body) : undefined
-    });
-    return handleResponse(res);
-}
-
-export async function apiDelete(path) {
-    const res = await fetch(`${API_BASE}${path}`, {
-        method: 'DELETE',
-        credentials: 'include'
-    });
-    return handleResponse(res);
-}
-
-// ──────────────────────────────────────────────────────────────
-// MANAGERS CRUD
-export async function fetchManagers() {
-    const res = await fetch(`${API_BASE}/api/managers`, { credentials: 'include' });
-    return handleResponse(res);
-}
-
-export async function createManager(payload) {
-    const res = await fetch(`${API_BASE}/api/managers`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload)
-    });
-    return handleResponse(res);
-}
-
-export async function updateManager(id, payload) {
-    const res = await fetch(`${API_BASE}/api/managers/${id}`, {
-        method: 'PUT',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify(payload)
-    });
-    return handleResponse(res);
-}
-
-export async function deleteManager(id) {
-    const res = await fetch(`${API_BASE}/api/managers/${id}`, {
-        method: 'DELETE',
-        credentials: 'include'
-    });
-    return handleResponse(res);
-}
-
-// USERS+MANAGERS: Get all employees with their manager + own manager info
-export async function fetchEmployeesWithManager() {
-    const res = await fetch(`${API_BASE}/api/employees-with-manager`, { credentials: 'include' });
-    return handleResponse(res);
-}
+/* =================
+   Expose generic helpers if needed
+================= */
+export { apiGet, apiPost, apiPut, apiDelete };
