@@ -23,10 +23,6 @@ jobs:
           script_stop: true
           script: |
             set -euo pipefail
-            die() { echo "❌ $1"; exit 1; }
-            run() { echo "▶ $*"; "$@"; }
-
-            # show failing command on errors
             trap 'echo "❌ FAIL at line $LINENO: $BASH_COMMAND (exit=$?)"' ERR
 
             PR_NUMBER="${{ github.event.pull_request.number }}"
@@ -43,13 +39,15 @@ jobs:
             PGUSER="yardena"
             PGDATABASE="yardena_test"
 
-            echo "ENV CHECK: PR_NUMBER=$PR_NUMBER PREVIEW_BASE_HOST=$PREVIEW_BASE_HOST PR_PATH=$PR_PATH"
-            echo "APP_DIR=$APP_DIR PROJECT=$PROJECT"
+            echo "==== Preview Deploy Start ===="
+            echo "PR_NUMBER=$PR_NUMBER"
+            echo "PR_SHA=$PR_SHA"
+            echo "APP_DIR=$APP_DIR"
+            echo "PROJECT=$PROJECT"
+            echo "PR_PATH=$PR_PATH"
+            echo "MAIN_DB_CONTAINER=$MAIN_DB_CONTAINER"
+            echo "PGUSER=$PGUSER PGDATABASE=$PGDATABASE"
 
-            echo "STEP: check docker access"
-            docker ps >/dev/null
-
-            echo "STEP: prepare APP_DIR"
             mkdir -p "$APP_DIR"
 
             if [ ! -d "$APP_DIR/.git" ]; then
@@ -62,12 +60,14 @@ jobs:
             git fetch --all
             git reset --hard "$PR_SHA"
 
-            # backend.env copy
+            # ensure backend.env exists (copy from prod if missing)
             if [ ! -f "$APP_DIR/deploy/backend.env" ]; then
               if [ -f "/opt/apps/yardena/deploy/backend.env" ]; then
+                echo "STEP: copy backend.env from prod"
                 cp /opt/apps/yardena/deploy/backend.env "$APP_DIR/deploy/backend.env"
               else
-                die "Missing $APP_DIR/deploy/backend.env and no fallback /opt/apps/yardena/deploy/backend.env"
+                echo "❌ Missing $APP_DIR/deploy/backend.env and no fallback /opt/apps/yardena/deploy/backend.env"
+                exit 1
               fi
             fi
 
@@ -77,53 +77,30 @@ jobs:
 
             docker network create traefik_preview_public >/dev/null 2>&1 || true
 
-            # ---------------- DB snapshot (on-demand with cache) ----------------
+            echo "---- MAIN DB container check ----"
+            MAIN_CID="$(docker ps -qf "name=^${MAIN_DB_CONTAINER}$" || true)"
+            echo "MAIN_CID=${MAIN_CID:-<empty>}"
+            if [ -z "${MAIN_CID:-}" ]; then
+              echo "❌ Main DB container not found: $MAIN_DB_CONTAINER"
+              exit 1
+            fi
+
+            echo "Main DB readiness:"
+            docker exec "$MAIN_CID" pg_isready -U "$PGUSER" -d "$PGDATABASE" -h 127.0.0.1 || true
+
+            echo "Main DB can connect?"
+            docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -c "select now() as now, current_database() as db, current_user as usr;" || true
+
+            echo "Main DB tables count (sanity):"
+            docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
+
+            echo "STEP: decide whether to reuse cached dump"
             DUMP_DIR="$APP_DIR/.cache/db-dumps"
             DUMP="$DUMP_DIR/latest.dump"
             MAX_AGE_MIN=60
 
-            echo "STEP: prepare dump dir: $DUMP_DIR"
             mkdir -p "$DUMP_DIR"
 
-            # lock using flock
-            LOCK_FILE="/tmp/yardena_dump.lock"
-            echo "STEP: acquire lock (flock, 120s): $LOCK_FILE"
-
-            if ! { exec 9>"$LOCK_FILE"; }; then
-              die "Cannot open lock file for writing: $LOCK_FILE"
-            fi
-
-            if ! flock -w 120 9; then
-              die "Could not acquire dump lock in 120s: $LOCK_FILE"
-            fi
-
-            trap 'flock -u 9 || true; rm -f "$LOCK_FILE" || true' EXIT
-            echo "✅ Lock acquired: $LOCK_FILE"
-
-            echo "================ DB DIAGNOSTICS (pre-up) ================"
-            run date || true
-            run whoami || true
-            run pwd || true
-
-            echo "---- Docker overview (top containers) ----"
-            run sh -lc "docker ps --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' | sed -n '1,40p'" || true
-
-            echo "---- MAIN DB container check ----"
-            echo "MAIN_DB_CONTAINER=$MAIN_DB_CONTAINER"
-            MAIN_CID="$(docker ps -qf "name=^${MAIN_DB_CONTAINER}$" || true)"
-            echo "MAIN_CID=${MAIN_CID:-<empty>}"
-            [ -n "${MAIN_CID:-}" ] || die "Main DB container not found or not running: $MAIN_DB_CONTAINER"
-
-            echo "Main DB readiness:"
-            run docker exec "$MAIN_CID" pg_isready -U "$PGUSER" -d "$PGDATABASE" -h 127.0.0.1 || true
-
-            echo "Main DB can connect?"
-            run docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -c "select now() as now, current_database() as db, current_user as usr;" || true
-
-            echo "Main DB tables count (sanity):"
-            run docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
-
-            echo "STEP: decide whether to reuse cached dump"
             NEED_DUMP="true"
             if [ -f "$DUMP" ]; then
               TS="$(stat -c %Y "$DUMP" 2>/dev/null || echo 0)"
@@ -137,17 +114,12 @@ jobs:
             if [ "$NEED_DUMP" = "true" ]; then
               echo "STEP: creating fresh dump (missing/older than ${MAX_AGE_MIN}m)"
               docker exec "$MAIN_DB_CONTAINER" pg_dump -U "$PGUSER" -d "$PGDATABASE" -Fc > "$DUMP"
-              echo "Dump created: $(stat -c %s "$DUMP") bytes"
+              echo "Dump created: $(stat -c %s "$DUMP" 2>/dev/null || wc -c < "$DUMP") bytes"
             else
               echo "STEP: using cached dump (fresh enough)"
-              echo "Dump size: $(stat -c %s "$DUMP") bytes"
+              echo "Dump size: $(stat -c %s "$DUMP" 2>/dev/null || wc -c < "$DUMP") bytes"
             fi
 
-            echo "Try to read dump header (pg_restore -l):"
-            run docker run --rm -v "$DUMP:/dump.dump:ro" postgres:17-alpine sh -lc 'pg_restore -l /dump.dump | head -n 30' || true
-            echo "================ END DB DIAGNOSTICS (pre-up) ================"
-
-            # IMPORTANT: recreate PR DB volume to avoid restore conflicts
             echo "STEP: down -v (fresh db volume)"
             docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" down -v --remove-orphans || true
 
@@ -156,15 +128,18 @@ jobs:
 
             echo "---- PR stack status (post-up) ----"
             docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" ps || true
-            docker ps -a --filter "label=com.docker.compose.project=$PROJECT" --format 'table {{.Names}}\t{{.Image}}\t{{.Status}}\t{{.Ports}}' || true
 
             DB_CID="$(docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" ps -q db || true)"
             echo "PR DB container: ${DB_CID:-<empty>}"
-            [ -n "${DB_CID:-}" ] || die "Could not resolve DB container id (service=db)."
+            if [ -z "${DB_CID:-}" ]; then
+              echo "❌ Could not resolve DB container id (service=db)."
+              docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" ps || true
+              exit 1
+            fi
 
             echo "STEP: wait for postgres"
             READY="false"
-            for i in {1..90}; do
+            for i in $(seq 1 90); do
               if docker exec "$DB_CID" pg_isready -U "$PGUSER" -d "$PGDATABASE" >/dev/null 2>&1; then
                 READY="true"
                 break
@@ -180,26 +155,23 @@ jobs:
             echo "Postgres ready"
 
             echo "PR DB tables BEFORE restore:"
-            run docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
+            docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
 
             echo "STEP: restore dump into fresh PR DB"
             set +e
-            cat "$DUMP" | docker exec -i "$DB_CID" pg_restore \
-              -U "$PGUSER" -d "$PGDATABASE" \
-              --clean --if-exists \
-              --no-owner --no-privileges
+            cat "$DUMP" | docker exec -i "$DB_CID" pg_restore -U "$PGUSER" -d "$PGDATABASE" --clean --if-exists --no-owner --no-privileges
             RESTORE_RC=$?
             set -e
 
             if [ "$RESTORE_RC" -ne 0 ]; then
               echo "❌ pg_restore failed with code $RESTORE_RC"
-              echo "---- Last DB logs ----"
               docker logs --tail=200 "$DB_CID" || true
               exit 1
             fi
 
             echo "PR DB tables AFTER restore:"
-            run docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
+            docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
 
             echo "✅ Restore done"
             echo "✅ Preview URL: https://${PREVIEW_BASE_HOST}${PR_PATH}/"
+            echo "==== Preview Deploy Done ===="
