@@ -1,16 +1,11 @@
 // frontend/src/services/api.js
 
-// ✅ Detect /pr/<num> prefix for preview environments (e.g. /pr/19/...)
 function getPreviewPrefix() {
   if (typeof window === 'undefined') return '';
   const m = window.location.pathname.match(/^\/pr\/\d+(?=\/|$)/);
   return m ? m[0] : '';
 }
 
-// ✅ API base:
-// - In preview: "/pr/19"
-// - In prod: "" (so requests go to "/api/...").
-// - In dev: "http://localhost:3001" (unchanged)
 const API_BASE =
   process.env.REACT_APP_API_BASE ||
   (process.env.NODE_ENV === 'production' ? getPreviewPrefix() : 'http://localhost:3001');
@@ -114,6 +109,7 @@ export async function updateEmployeeDailyLimits(userId, limits) {
 // SHIFTS
 
 export async function fetchShifts(weekCode) {
+  // ✅ Backend has GET /api/shifts/:weekCode
   return apiGet(`/api/shifts/${weekCode}`);
 }
 
@@ -127,6 +123,12 @@ export async function updateShift(shiftData) {
 
 export async function deleteShift(shiftId) {
   return apiDelete(`/api/shifts/${shiftId}`);
+}
+
+// ✅ FIX: backend does NOT have /api/shifts-by-week/:weekCode
+// So we route this to the existing endpoint /api/shifts/:weekCode
+export async function fetchShiftsByWeek(weekCode) {
+  return fetchShifts(weekCode);
 }
 
 // ─────────────────────────────────────────────────────────────
@@ -200,10 +202,6 @@ export async function deleteBlocker(id) {
 // ─────────────────────────────────────────────────────────────
 // SHIFTS BULK / PUBLISH FLOW
 
-export async function fetchShiftsByWeek(weekCode) {
-  return apiGet(`/api/shifts-by-week/${weekCode}`);
-}
-
 export async function markShiftsSent(shiftIds) {
   return apiPost('/api/shifts/mark-sent', { shiftIds });
 }
@@ -269,8 +267,8 @@ export async function updateReminder(id, data) {
   return apiPut(`/api/reminders/${id}`, data);
 }
 
-export async function deleteReminder(id) {
-  return apiDelete(`/api/reminders/${id}`);
+export async function deleteReminder(id, data) {
+  return apiDelete(`/api/reminders/${id}`, data);
 }
 
 export async function manualSendReminder(data) {
@@ -281,7 +279,9 @@ export async function manualSendReminder(data) {
 // DAILY ARRIVAL
 
 export async function fetchDailyArrival(start, end) {
-  return apiGet(`/api/daily-arrival?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`);
+  return apiGet(
+    `/api/daily-arrival?start=${encodeURIComponent(start)}&end=${encodeURIComponent(end)}`
+  );
 }
 
 export async function createDailyArrival({ employee_id, date, status }) {
