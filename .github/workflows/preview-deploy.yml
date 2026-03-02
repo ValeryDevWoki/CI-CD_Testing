@@ -5,9 +5,10 @@ on:
     branches: ["dev"]
     types: [opened, synchronize, reopened]
 
+# ✅ Рекомендую сериализовать, чтобы не делать два restore одновременно
 concurrency:
-  group: preview-${{ github.event.pull_request.number }}
-  cancel-in-progress: true
+  group: preview-deploy
+  cancel-in-progress: false
 
 jobs:
   deploy_preview:
@@ -35,9 +36,14 @@ jobs:
             REPO_SSH="git@github.com:ValeryDevWoki/CI-CD_Testing.git"
             PROJECT="yardena-pr-${PR_NUMBER}"
 
+            # Source (main DB)
             MAIN_DB_CONTAINER="yardena-db-1"
             PGUSER="yardena"
-            PGDATABASE="yardena_test"
+            PGDATABASE_MAIN="yardena_test"
+
+            # Target (shared preview DB)
+            PREVIEW_DB_CONTAINER="yardena-preview-db"
+            PGDATABASE_PREVIEW="yardena_preview"
 
             echo "==== Preview Deploy Start ===="
             echo "PR_NUMBER=$PR_NUMBER"
@@ -46,7 +52,7 @@ jobs:
             echo "PROJECT=$PROJECT"
             echo "PR_PATH=$PR_PATH"
             echo "MAIN_DB_CONTAINER=$MAIN_DB_CONTAINER"
-            echo "PGUSER=$PGUSER PGDATABASE=$PGDATABASE"
+            echo "PREVIEW_DB_CONTAINER=$PREVIEW_DB_CONTAINER"
 
             mkdir -p "$APP_DIR"
 
@@ -77,101 +83,63 @@ jobs:
 
             docker network create traefik_preview_public >/dev/null 2>&1 || true
 
-            echo "---- MAIN DB container check ----"
-            MAIN_CID="$(docker ps -qf "name=^${MAIN_DB_CONTAINER}$" || true)"
-            echo "MAIN_CID=${MAIN_CID:-<empty>}"
-            if [ -z "${MAIN_CID:-}" ]; then
-              echo "❌ Main DB container not found: $MAIN_DB_CONTAINER"
+            echo "STEP: verify containers exist"
+            docker ps --format "table {{.Names}}\t{{.Status}}" | grep -E "yardena-db-1|yardena-preview-db" || true
+
+            if ! docker ps --format '{{.Names}}' | grep -q "^${MAIN_DB_CONTAINER}$"; then
+              echo "❌ Main DB container not running: $MAIN_DB_CONTAINER"
+              exit 1
+            fi
+            if ! docker ps --format '{{.Names}}' | grep -q "^${PREVIEW_DB_CONTAINER}$"; then
+              echo "❌ Preview DB container not running: $PREVIEW_DB_CONTAINER"
               exit 1
             fi
 
-            echo "Main DB readiness:"
-            docker exec "$MAIN_CID" pg_isready -U "$PGUSER" -d "$PGDATABASE" -h 127.0.0.1 || true
-
-            echo "Main DB can connect?"
-            docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -c "select now() as now, current_database() as db, current_user as usr;" || true
-
-            echo "Main DB tables count (sanity):"
-            docker exec "$MAIN_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
-
-            echo "STEP: decide whether to reuse cached dump"
+            echo "STEP: dump MAIN DB"
             DUMP_DIR="$APP_DIR/.cache/db-dumps"
             DUMP="$DUMP_DIR/latest.dump"
-            MAX_AGE_MIN=60
-
             mkdir -p "$DUMP_DIR"
+            docker exec "$MAIN_DB_CONTAINER" pg_dump -U "$PGUSER" -d "$PGDATABASE_MAIN" -Fc > "$DUMP"
+            echo "Dump size: $(stat -c %s "$DUMP" 2>/dev/null || wc -c < "$DUMP") bytes"
 
-            NEED_DUMP="true"
-            if [ -f "$DUMP" ]; then
-              TS="$(stat -c %Y "$DUMP" 2>/dev/null || echo 0)"
-              NOW="$(date +%s)"
-              AGE_MIN=$(( (NOW - TS) / 60 ))
-              if [ "$AGE_MIN" -lt "$MAX_AGE_MIN" ]; then
-                NEED_DUMP="false"
-              fi
-            fi
-
-            if [ "$NEED_DUMP" = "true" ]; then
-              echo "STEP: creating fresh dump (missing/older than ${MAX_AGE_MIN}m)"
-              docker exec "$MAIN_DB_CONTAINER" pg_dump -U "$PGUSER" -d "$PGDATABASE" -Fc > "$DUMP"
-              echo "Dump created: $(stat -c %s "$DUMP" 2>/dev/null || wc -c < "$DUMP") bytes"
-            else
-              echo "STEP: using cached dump (fresh enough)"
-              echo "Dump size: $(stat -c %s "$DUMP" 2>/dev/null || wc -c < "$DUMP") bytes"
-            fi
-
-            echo "STEP: down -v (fresh db volume)"
-            docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" down -v --remove-orphans || true
-
-            echo "STEP: up (build + start)"
-            docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" up -d --build --force-recreate --remove-orphans
-
-            echo "---- PR stack status (post-up) ----"
-            docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" ps || true
-
-            DB_CID="$(docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" ps -q db || true)"
-            echo "PR DB container: ${DB_CID:-<empty>}"
-            if [ -z "${DB_CID:-}" ]; then
-              echo "❌ Could not resolve DB container id (service=db)."
-              docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" ps || true
-              exit 1
-            fi
-
-            echo "STEP: wait for postgres"
+            echo "STEP: wait for preview DB ready"
             READY="false"
-            for i in $(seq 1 90); do
-              if docker exec "$DB_CID" pg_isready -U "$PGUSER" -d "$PGDATABASE" >/dev/null 2>&1; then
+            for i in $(seq 1 60); do
+              if docker exec "$PREVIEW_DB_CONTAINER" pg_isready -U "$PGUSER" -d "$PGDATABASE_PREVIEW" >/dev/null 2>&1; then
                 READY="true"
                 break
               fi
               sleep 2
             done
-
             if [ "$READY" != "true" ]; then
-              echo "❌ Postgres not ready in time"
-              docker logs --tail=200 "$DB_CID" || true
+              echo "❌ Preview DB not ready"
+              docker logs --tail=200 "$PREVIEW_DB_CONTAINER" || true
               exit 1
             fi
-            echo "Postgres ready"
 
-            echo "PR DB tables BEFORE restore:"
-            docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
-
-            echo "STEP: restore dump into fresh PR DB"
+            echo "STEP: restore into SHARED PREVIEW DB (BEFORE PR up)"
             set +e
-            cat "$DUMP" | docker exec -i "$DB_CID" pg_restore -U "$PGUSER" -d "$PGDATABASE" --clean --if-exists --no-owner --no-privileges
+            cat "$DUMP" | docker exec -i "$PREVIEW_DB_CONTAINER" pg_restore \
+              -U "$PGUSER" -d "$PGDATABASE_PREVIEW" \
+              --clean --if-exists --no-owner --no-privileges
             RESTORE_RC=$?
             set -e
 
             if [ "$RESTORE_RC" -ne 0 ]; then
-              echo "❌ pg_restore failed with code $RESTORE_RC"
-              docker logs --tail=200 "$DB_CID" || true
+              echo "❌ Restore failed (preview DB): $RESTORE_RC"
+              docker logs --tail=200 "$PREVIEW_DB_CONTAINER" || true
               exit 1
             fi
 
-            echo "PR DB tables AFTER restore:"
-            docker exec "$DB_CID" psql -U "$PGUSER" -d "$PGDATABASE" -tAc "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
+            echo "Preview DB tables AFTER restore:"
+            docker exec "$PREVIEW_DB_CONTAINER" psql -U "$PGUSER" -d "$PGDATABASE_PREVIEW" -tAc \
+              "select count(*) from pg_tables where schemaname not in ('pg_catalog','information_schema');" || true
 
-            echo "✅ Restore done"
+            echo "STEP: deploy PR stack (frontend+backend only)"
+            docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" down --remove-orphans || true
+            docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" up -d --build --force-recreate --remove-orphans
+
+            docker compose -p "$PROJECT" -f "$APP_DIR/deploy/docker-compose.preview.yml" ps || true
+
             echo "✅ Preview URL: https://${PREVIEW_BASE_HOST}${PR_PATH}/"
             echo "==== Preview Deploy Done ===="
