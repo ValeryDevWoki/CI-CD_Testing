@@ -2441,6 +2441,23 @@ function getTodayDateStr() {
     const dd = String(now.getDate()).padStart(2, '0');
     return `${yyyy}-${mm}-${dd}`;
 }
+
+function prevWeekCodeYYYYWxx(weekCode) {
+    const w = String(weekCode || '').trim();
+    const m = w.match(/^(\d{4})-W(\d{2})$/);
+    if (!m) return w;
+
+    let year = parseInt(m[1], 10);
+    let week = parseInt(m[2], 10);
+
+    week -= 1;
+    if (week <= 0) {
+        year -= 1;
+        week = 53;
+    }
+
+    return `${year}-W${String(week).padStart(2, '0')}`;
+}
 app.get('/api/week-status/:weekCode', async (req, res) => {
     try {
         const q = await pool.query(
@@ -2691,6 +2708,8 @@ app.post('/api/shifts-static', async (req, res) => {
 });
 
 app.put('/api/shifts-static/:id', async (req, res) => {
+    if (!(await requirePermission(req, res, 'manager_manage_static_shifts'))) return;
+
     const id = Number(req.params.id);
     if (!Number.isInteger(id)) return res.status(400).json({ error: 'Invalid static id' });
 
@@ -2736,6 +2755,76 @@ app.put('/api/shifts-static/:id', async (req, res) => {
     } catch (e) {
         console.error(e);
         return res.status(500).json({ error: 'Internal Server Error' });
+    }
+});
+
+app.post('/api/shifts-static/:id/delete-from-week', async (req, res) => {
+    if (!(await requirePermission(req, res, 'manager_manage_static_shifts'))) return;
+
+    const staticId = Number(req.params.id);
+    if (!Number.isInteger(staticId)) {
+        return res.status(400).json({ error: 'Invalid static id' });
+    }
+
+    const { week_code, shift_id } = req.body || {};
+    if (!week_code) {
+        return res.status(400).json({ error: 'week_code is required' });
+    }
+
+    const client = await pool.connect();
+    try {
+        await client.query('BEGIN');
+
+        const staticQ = await client.query(
+            `SELECT id, end_week_code
+             FROM schedule.shifts_static
+             WHERE id=$1
+             FOR UPDATE`,
+            [staticId]
+        );
+
+        if (!staticQ.rowCount) {
+            await client.query('ROLLBACK');
+            return res.status(404).json({ error: 'Static shift not found' });
+        }
+
+        const currentStatic = staticQ.rows[0];
+        const newEndWeek = prevWeekCodeYYYYWxx(week_code);
+
+        if (!currentStatic.end_week_code) {
+            await client.query(
+                `UPDATE schedule.shifts_static
+                 SET end_week_code=$2, isactive=true
+                 WHERE id=$1`,
+                [staticId, newEndWeek]
+            );
+        }
+
+        let deletedShiftId = null;
+
+        if (Number.isInteger(Number(shift_id))) {
+            const del = await client.query(
+                `DELETE FROM schedule.shifts
+                 WHERE id=$1
+                 RETURNING id`,
+                [Number(shift_id)]
+            );
+            deletedShiftId = del.rows[0]?.id ?? null;
+        }
+
+        await client.query('COMMIT');
+        return res.json({
+            ok: true,
+            static_id: staticId,
+            end_week_code: newEndWeek,
+            deleted_shift_id: deletedShiftId
+        });
+    } catch (err) {
+        await client.query('ROLLBACK');
+        console.error('delete-from-week failed:', err);
+        return res.status(500).json({ error: 'Failed to delete static shift from selected week forward' });
+    } finally {
+        client.release();
     }
 });
 

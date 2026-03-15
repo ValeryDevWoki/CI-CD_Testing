@@ -3,7 +3,7 @@ import React, { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import NavBar from '../components/NavBar';
 import ShiftModificationModal from '../components/ShiftModificationModal';
-import { fetchEmployees, fetchShiftsByWeek, fetchNotes, deleteShift, fetchWanted } from '../services/api';
+import { fetchEmployees, fetchShiftsByWeek, fetchNotes, deleteShift, deleteStaticShiftFromWeek, fetchWanted } from '../services/api';
 import { getDateForWeekDay, formatDDMM } from '../utils/dateUtils';
 import './ScheduleDetail.css';
 
@@ -225,10 +225,18 @@ export default function ScheduleDetail() {
         setAllShifts(splitted);
     };
 
-    const handleDeleteShift = async (shiftId) => {
+    const handleDeleteShift = async (shift) => {
         try {
-            await deleteShift(shiftId);
-            await rebuildAllShiftsFromServer(); // reload ALL shifts
+            if (shift.is_static && shift.static_id) {
+                await deleteStaticShiftFromWeek(shift.static_id, {
+                    week_code: weekCode,
+                    shift_id: Number.isInteger(Number(shift.id)) ? Number(shift.id) : null
+                });
+            } else {
+                await deleteShift(shift.id);
+            }
+
+            await rebuildAllShiftsFromServer();
         } catch (err) {
             alert(err.message || 'Cannot delete shift');
         }
@@ -359,7 +367,7 @@ export default function ScheduleDetail() {
                   </span>
                                     <div className="btn-group">
                                         <button onClick={() => handleModifyShift(s)}>עריכה</button>
-                                        <button onClick={() => handleDeleteShift(s.id)}>מחיקה</button>
+                                        <button onClick={() => handleDeleteShift(s)}>מחיקה</button>
                                         {employeeShiftCount < 2 && empObj && (
                                             <button onClick={() => handleAddShift(empObj)}>הוסף משמרת נוספת</button>
                                         )}
@@ -408,7 +416,7 @@ export default function ScheduleDetail() {
                   </span>
                                     <div className="btn-group">
                                         <button onClick={() => handleModifyShift(s)}>עריכה</button>
-                                        <button onClick={() => handleDeleteShift(s.id)}>מחיקה</button>
+                                        <button onClick={() => handleDeleteShift(s)}>מחיקה</button>
                                         {employeeShiftCount < 2 && empObj && (
                                             <button onClick={() => handleAddShift(empObj)}>הוסף משמרת נוספת</button>
                                         )}
