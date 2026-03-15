@@ -239,23 +239,27 @@ export async function markShiftsPublished(shiftIds) {
 // STATIC SHIFTS
 
 export async function fetchStaticShifts(activeOnly) {
-  return apiGet('/api/static-shifts?activeOnly=' + (activeOnly ? '1' : '0'));
+  return apiGet('/api/shifts-static?activeOnly=' + (activeOnly ? 'true' : 'false'));
 }
 
 export async function createStaticShift(data) {
-  return apiPost('/api/static-shifts', data);
+  return apiPost('/api/shifts-static', data);
 }
 
 export async function updateStaticShift(id, data) {
-  return apiPut('/api/static-shifts/' + id, data);
+  return apiPut('/api/shifts-static/' + id, data);
 }
 
 export async function deleteStaticShift(id) {
-  return apiDelete('/api/static-shifts/' + id);
+  return apiDelete('/api/shifts-static/' + id);
+}
+
+export async function deleteStaticShiftFromWeek(id, data) {
+  return apiPost('/api/shifts-static/' + id + '/delete-from-week', data);
 }
 
 export async function applyStaticShifts(payload) {
-  return apiPost('/api/static-shifts/apply', { currentWeek: payload.currentWeek, nextWeek: payload.nextWeek });
+  return apiPost('/api/shifts-static/apply', { currentWeek: payload.currentWeek, nextWeek: payload.nextWeek });
 }
 
 // ─────────────────────────────────────────────────────────────

@@ -4,7 +4,8 @@ import {
     updateShift,
     createStaticShift,
     updateStaticShift,
-    deleteShift
+    deleteShift,
+    deleteStaticShiftFromWeek
 } from '../services/api';
 import './ShiftModificationModal.css';
 
@@ -218,18 +219,31 @@ export default function ShiftModificationModal({ shift, onClose, onSave }) {
         try {
             const currentWeekCode = modifiedShift.weekCode ?? shift.weekCode;
 
-            // If linked to static and not ended, delete means stop FROM this week forward
+            // Static-derived shift: delete from selected week forward in ONE request
             if (modifiedShift.staticId && !modifiedShift.end_week_code) {
-                const endWeek = prevWeekCodeYYYYWxx(currentWeekCode);
-                await updateStaticShift(modifiedShift.staticId, {
-                    isactive: true,
-                    end_week_code: endWeek
+                const response = await deleteStaticShiftFromWeek(modifiedShift.staticId, {
+                    week_code: currentWeekCode,
+                    shift_id: isNumericId(modifiedShift.id) ? Number(modifiedShift.id) : null
                 });
-                modifiedShift.end_week_code = endWeek;
-                modifiedShift.isStatic = false;
+
+                if (onSave) {
+                    onSave(
+                        {
+                            ...modifiedShift,
+                            deleted: true,
+                            isStatic: false,
+                            end_week_code: response?.end_week_code || prevWeekCodeYYYYWxx(currentWeekCode)
+                        },
+                        { deleted: true },
+                        response
+                    );
+                }
+
+                onClose();
+                return;
             }
 
-            // Delete only numeric normal row
+            // Regular shift
             if (modifiedShift.id && isNumericId(modifiedShift.id)) {
                 await deleteShift(Number(modifiedShift.id));
             }
