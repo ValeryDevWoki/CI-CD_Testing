@@ -238,8 +238,12 @@ export async function markShiftsPublished(shiftIds) {
 // ─────────────────────────────────────────────────────────────
 // STATIC SHIFTS
 
-export async function fetchStaticShifts(activeOnly) {
-  return apiGet('/api/shifts-static?activeOnly=' + (activeOnly ? 'true' : 'false'));
+export async function fetchStaticShifts(activeOnly, weekCode) {
+  var path = '/api/shifts-static?activeOnly=' + (activeOnly ? 'true' : 'false');
+  if (weekCode) {
+    path += '&weekCode=' + encodeURIComponent(weekCode);
+  }
+  return apiGet(path);
 }
 
 export async function createStaticShift(data) {
@@ -256,6 +260,10 @@ export async function deleteStaticShift(id) {
 
 export async function deleteStaticShiftFromWeek(id, data) {
   return apiPost('/api/shifts-static/' + id + '/delete-from-week', data);
+}
+
+export async function excludeStaticShiftWeek(id, data) {
+  return apiPost('/api/shifts-static/' + id + '/exceptions', data);
 }
 
 export async function applyStaticShifts(payload) {

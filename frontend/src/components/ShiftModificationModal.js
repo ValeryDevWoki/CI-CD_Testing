@@ -5,7 +5,8 @@ import {
     createStaticShift,
     updateStaticShift,
     deleteShift,
-    deleteStaticShiftFromWeek
+    deleteStaticShiftFromWeek,
+    excludeStaticShiftWeek
 } from '../services/api';
 import './ShiftModificationModal.css';
 
@@ -61,6 +62,17 @@ export default function ShiftModificationModal({ shift, onClose, onSave }) {
         return !!modifiedShift?.isStatic;
     }, [hasEndedStatic, modifiedShift]);
 
+    const initialWasStaticOccurrence = !!shift?.staticId && !shift?.end_week_code;
+
+    function hasOccurrenceChanges(currentShift) {
+        return (
+            (currentShift.dayName || '') !== (shift.dayName || '') ||
+            (currentShift.start || '') !== (shift.start || '') ||
+            (currentShift.end || '') !== (shift.end || '') ||
+            (currentShift.note || '') !== (shift.note || '')
+        );
+    }
+
     const handleChange = (e) => {
         const { name, value } = e.target;
         setModifiedShift((prev) => ({ ...prev, [name]: value }));
@@ -102,6 +114,64 @@ export default function ShiftModificationModal({ shift, onClose, onSave }) {
 
         try {
             const currentWeekCode = modifiedShift.weekCode ?? shift.weekCode;
+            const occurrenceChanged = hasOccurrenceChanges(modifiedShift);
+
+            // If static already ended - do not allow toggling back / rewriting
+            if (hasEndedStatic) {
+                if (modifiedShift.id && isNumericId(modifiedShift.id) && occurrenceChanged) {
+                    normalShiftResponse = await updateShift({
+                        id: Number(modifiedShift.id),
+                        day_name: dayName,
+                        start_time: start,
+                        end_time: end,
+                        note
+                    });
+                }
+                if (onSave) onSave(modifiedShift, normalShiftResponse, null);
+                onClose();
+                return;
+            }
+
+            if (initialWasStaticOccurrence && modifiedShift.isStatic) {
+                if (!occurrenceChanged) {
+                    if (onSave) onSave(modifiedShift, null, null);
+                    onClose();
+                    return;
+                }
+
+                if (modifiedShift.id && isNumericId(modifiedShift.id)) {
+                    normalShiftResponse = await updateShift({
+                        id: Number(modifiedShift.id),
+                        day_name: dayName,
+                        start_time: start,
+                        end_time: end,
+                        note
+                    });
+                } else {
+                    normalShiftResponse = await createShift({
+                        week_code: currentWeekCode,
+                        day_name: dayName,
+                        employee_id: employeeId,
+                        start_time: start,
+                        end_time: end,
+                        note
+                    });
+                }
+
+                staticShiftResponse = await excludeStaticShiftWeek(modifiedShift.staticId, {
+                    week_code: currentWeekCode
+                });
+
+                if (onSave) {
+                    onSave(
+                        { ...modifiedShift, isStatic: false },
+                        normalShiftResponse,
+                        staticShiftResponse
+                    );
+                }
+                onClose();
+                return;
+            }
 
             // 1) Save normal shift row (schedule.shifts)
             if (modifiedShift.id && isNumericId(modifiedShift.id)) {
@@ -124,13 +194,6 @@ export default function ShiftModificationModal({ shift, onClose, onSave }) {
             } else {
                 // virtual row id like "static-22" - do not call /api/shifts/:id
                 normalShiftResponse = { skipped: true };
-            }
-
-            // If static already ended - do not allow toggling back / rewriting
-            if (hasEndedStatic) {
-                if (onSave) onSave(modifiedShift, normalShiftResponse, null);
-                onClose();
-                return;
             }
 
             // 2) Static behavior
@@ -232,7 +295,7 @@ export default function ShiftModificationModal({ shift, onClose, onSave }) {
                             ...modifiedShift,
                             deleted: true,
                             isStatic: false,
-                            end_week_code: response?.end_week_code || prevWeekCodeYYYYWxx(currentWeekCode)
+                            skipped_week_code: response?.skipped_week_code || currentWeekCode
                         },
                         { deleted: true },
                         response
@@ -318,6 +381,12 @@ export default function ShiftModificationModal({ shift, onClose, onSave }) {
                         />
                         הפוך משמרת זו לקבועה
                     </label>
+
+                    {initialWasStaticOccurrence && checkboxChecked && (
+                        <div style={{ fontSize: 12, opacity: 0.7, marginTop: 6 }}>
+                            Editing or deleting here affects only the selected week. Clear the checkbox to stop the recurring shift from this week forward.
+                        </div>
+                    )}
 
                     {hasEndedStatic && (
                         <div style={{ fontSize: 12, opacity: 0.7, marginTop: 6 }}>

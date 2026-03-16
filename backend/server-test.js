@@ -170,6 +170,21 @@ async function ensureScheduleSchema() {
     } catch (err) {
         logEvent('MIGRATION_WARN_END_WEEK_CODE', { error: shortErr(err) });
     }
+
+    // 2) Allow skipping a single week without ending the entire static template.
+    try {
+        await pool.query(`
+            CREATE TABLE IF NOT EXISTS schedule.static_shift_exceptions (
+                id bigserial PRIMARY KEY,
+                static_shift_id integer NOT NULL REFERENCES schedule.shifts_static(id) ON DELETE CASCADE,
+                week_code text NOT NULL,
+                created_at timestamptz NOT NULL DEFAULT now(),
+                UNIQUE (static_shift_id, week_code)
+            )
+        `);
+    } catch (err) {
+        logEvent('MIGRATION_WARN_STATIC_SHIFT_EXCEPTIONS', { error: shortErr(err) });
+    }
 }
 
 
@@ -1542,6 +1557,12 @@ app.get('/api/shifts/:weekCode', async (req, res) => {
                                  AND ss.day_name = s.day_name
                                  AND ss.start_time = s.start_time
                                  AND ss.end_time = s.end_time
+                                 AND NOT EXISTS (
+                                     SELECT 1
+                                     FROM schedule.static_shift_exceptions sse
+                                     WHERE sse.static_shift_id = ss.id
+                                       AND sse.week_code = $1
+                                 )
                                  AND ss.isactive = true${rangeSql}
                                LIMIT 1)`;
 
@@ -2528,6 +2549,12 @@ app.put('/api/week-status/:weekCode', async (req, res) => {
             if (STATIC_SHIFT_COLS.loaded && STATIC_SHIFT_COLS.hasEndWeek) {
                 conds.push(`(end_week_code IS NULL OR ${ssWeekNum('end_week_code')} >= ${weekNum})`);
             }
+            conds.push(`NOT EXISTS (
+                SELECT 1
+                FROM schedule.static_shift_exceptions sse
+                WHERE sse.static_shift_id = shifts_static.id
+                  AND sse.week_code = $1
+            )`);
             if (conds.length) {
                 staticSql += ` AND ` + conds.join(' AND ');
                 params.push(weekCode);
@@ -2620,11 +2647,42 @@ app.get('/api/shifts-static', async (req, res) => {
     if (!(await requirePermission(req, res, 'manager_manage_static_shifts'))) return;
     try {
         const activeOnly = req.query.activeOnly === 'true';
-        const q = activeOnly
-            ? await pool.query(
-                `SELECT * FROM schedule.shifts_static WHERE isactive=true ORDER BY employee_id, day_name, start_time`
-            )
-            : await pool.query(`SELECT * FROM schedule.shifts_static ORDER BY employee_id, day_name, start_time`);
+        const { weekCode } = req.query;
+        const params = [];
+        const where = [];
+
+        if (activeOnly) {
+            where.push(`ss.isactive=true`);
+        }
+
+        if (weekCode) {
+            params.push(weekCode);
+            const weekParam = `$${params.length}`;
+            const weekNumExpr = `(split_part(${weekParam}, '-W', 1)::int*100 + split_part(${weekParam}, '-W', 2)::int)`;
+            const ssWeekNum = (col) => `(split_part(${col}, '-W', 1)::int*100 + split_part(${col}, '-W', 2)::int)`;
+
+            if (STATIC_SHIFT_COLS.loaded && STATIC_SHIFT_COLS.hasStartWeek) {
+                where.push(`(ss.start_week_code IS NULL OR ${ssWeekNum('ss.start_week_code')} <= ${weekNumExpr})`);
+            }
+            if (STATIC_SHIFT_COLS.loaded && STATIC_SHIFT_COLS.hasEndWeek) {
+                where.push(`(ss.end_week_code IS NULL OR ${ssWeekNum('ss.end_week_code')} >= ${weekNumExpr})`);
+            }
+
+            where.push(`NOT EXISTS (
+                SELECT 1
+                FROM schedule.static_shift_exceptions sse
+                WHERE sse.static_shift_id = ss.id
+                  AND sse.week_code = ${weekParam}
+            )`);
+        }
+
+        let sql = `SELECT ss.* FROM schedule.shifts_static ss`;
+        if (where.length) {
+            sql += ` WHERE ${where.join(' AND ')}`;
+        }
+        sql += ` ORDER BY ss.employee_id, ss.day_name, ss.start_time`;
+
+        const q = await pool.query(sql, params);
         res.json(q.rows);
     } catch {
         res.status(500).json({ error: 'שגיאה באחזור משמרות סטטיות' });
@@ -2776,7 +2834,7 @@ app.post('/api/shifts-static/:id/delete-from-week', async (req, res) => {
         await client.query('BEGIN');
 
         const staticQ = await client.query(
-            `SELECT id, end_week_code
+            `SELECT id
              FROM schedule.shifts_static
              WHERE id=$1
              FOR UPDATE`,
@@ -2788,17 +2846,12 @@ app.post('/api/shifts-static/:id/delete-from-week', async (req, res) => {
             return res.status(404).json({ error: 'Static shift not found' });
         }
 
-        const currentStatic = staticQ.rows[0];
-        const newEndWeek = prevWeekCodeYYYYWxx(week_code);
-
-        if (!currentStatic.end_week_code) {
-            await client.query(
-                `UPDATE schedule.shifts_static
-                 SET end_week_code=$2, isactive=true
-                 WHERE id=$1`,
-                [staticId, newEndWeek]
-            );
-        }
+        await client.query(
+            `INSERT INTO schedule.static_shift_exceptions (static_shift_id, week_code)
+             VALUES ($1, $2)
+             ON CONFLICT (static_shift_id, week_code) DO NOTHING`,
+            [staticId, week_code]
+        );
 
         let deletedShiftId = null;
 
@@ -2816,15 +2869,56 @@ app.post('/api/shifts-static/:id/delete-from-week', async (req, res) => {
         return res.json({
             ok: true,
             static_id: staticId,
-            end_week_code: newEndWeek,
+            skipped_week_code: week_code,
             deleted_shift_id: deletedShiftId
         });
     } catch (err) {
         await client.query('ROLLBACK');
         console.error('delete-from-week failed:', err);
-        return res.status(500).json({ error: 'Failed to delete static shift from selected week forward' });
+        return res.status(500).json({ error: 'Failed to delete static shift occurrence for selected week' });
     } finally {
         client.release();
+    }
+});
+
+app.post('/api/shifts-static/:id/exceptions', async (req, res) => {
+    if (!(await requirePermission(req, res, 'manager_manage_static_shifts'))) return;
+
+    const staticId = Number(req.params.id);
+    if (!Number.isInteger(staticId)) {
+        return res.status(400).json({ error: 'Invalid static id' });
+    }
+
+    const { week_code } = req.body || {};
+    if (!week_code) {
+        return res.status(400).json({ error: 'week_code is required' });
+    }
+
+    try {
+        const staticQ = await pool.query(
+            `SELECT id FROM schedule.shifts_static WHERE id=$1`,
+            [staticId]
+        );
+
+        if (!staticQ.rowCount) {
+            return res.status(404).json({ error: 'Static shift not found' });
+        }
+
+        await pool.query(
+            `INSERT INTO schedule.static_shift_exceptions (static_shift_id, week_code)
+             VALUES ($1, $2)
+             ON CONFLICT (static_shift_id, week_code) DO NOTHING`,
+            [staticId, week_code]
+        );
+
+        return res.json({
+            ok: true,
+            static_id: staticId,
+            skipped_week_code: week_code
+        });
+    } catch (err) {
+        console.error('create static shift exception failed:', err);
+        return res.status(500).json({ error: 'Failed to save static shift exception' });
     }
 });
 

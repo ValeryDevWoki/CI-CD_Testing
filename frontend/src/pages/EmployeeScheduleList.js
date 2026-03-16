@@ -98,7 +98,7 @@ export default function EmployeeScheduleList() {
                 const allShifts = Array.isArray(raw) ? raw : (Array.isArray(raw?.shifts) ? raw.shifts : []);
 
                 // Fetch ALL static shifts (activeOnly=false) so we always have end_week_code in UI
-                const allStatic = await fetchStaticShifts(false);
+                const allStatic = await fetchStaticShifts(false, weekKey);
                 const staticRows = Array.isArray(allStatic) ? allStatic : [];
 
                 // Build lookup for static shifts that APPLY to this week, by (employee + day + start + end).
@@ -279,7 +279,7 @@ export default function EmployeeScheduleList() {
         try {
             const raw = await fetchShifts(weekKey);
             const allShifts = Array.isArray(raw) ? raw : (Array.isArray(raw?.shifts) ? raw.shifts : []);
-            const allStatic = await fetchStaticShifts(false);
+            const allStatic = await fetchStaticShifts(false, weekKey);
             const staticRows = Array.isArray(allStatic) ? allStatic : [];
 
             const staticByKey = new Map();
